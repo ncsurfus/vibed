@@ -1,0 +1,209 @@
+@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&display=swap");
+
+:root {
+  font-family: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  color: #e2e8f0;
+  background-color: #010818;
+  text-rendering: optimizeLegibility;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(circle at top, #1d4ed8 0%, #010818 60%);
+  overflow: hidden;
+}
+
+#app {
+  height: 100vh;
+  width: 100vw;
+  position: relative;
+  color: inherit;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+#ui {
+  position: fixed;
+  top: 1rem;
+  left: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.75rem 1rem;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  border-radius: 0.75rem;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  font-size: 0.95rem;
+}
+
+#hud {
+  position: fixed;
+  bottom: 1.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 1.5rem;
+  padding: 0.9rem 1.25rem;
+  background: rgba(2, 6, 23, 0.85);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  border-radius: 1rem;
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+  width: min(90vw, 520px);
+  justify-content: space-between;
+  align-items: center;
+  color: #e2e8f0;
+  font-family: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+}
+
+#hud .panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex: 1;
+}
+
+#hud .label {
+  font-size: 0.75rem;
+  letter-spacing: 0.3em;
+  color: #64748b;
+}
+
+#healthPanel .meter {
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.15);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  overflow: hidden;
+}
+
+#healthFill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #22d3ee, #f472b6);
+  transition: width 200ms ease;
+}
+
+#healthValue {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+#ammoPanel #ammoValue {
+  font-size: 1.4rem;
+  font-weight: 600;
+  text-align: right;
+  color: #fde68a;
+}
+
+#crosshair {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+#crosshair::before,
+#crosshair::after {
+  content: "";
+  position: absolute;
+  background: rgba(226, 232, 240, 0.85);
+}
+
+#crosshair::before {
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  transform: translateX(-50%);
+}
+
+#crosshair::after {
+  top: 50%;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  transform: translateY(-50%);
+}
+
+#overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 1rem;
+  background: rgba(2, 6, 23, 0.92);
+  transition: opacity 220ms ease;
+  text-align: center;
+  padding: 1rem;
+}
+
+#overlay.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#overlay h1 {
+  text-transform: uppercase;
+  font-size: 1.5rem;
+  letter-spacing: 0.2em;
+  margin: 0;
+}
+
+#overlay p {
+  margin: 0;
+  max-width: 22rem;
+  color: #cbd5f5;
+}
+
+#overlay button {
+  background: #2563eb;
+  border: none;
+  color: #fff;
+  font-size: 1rem;
+  letter-spacing: 0.05em;
+  padding: 0.8rem 2.2rem;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 20px 40px rgba(37, 99, 235, 0.35);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+#overlay button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 24px 48px rgba(37, 99, 235, 0.45);
+}
+
+#damageFlash {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle, rgba(248, 113, 113, 0.4), rgba(15, 23, 42, 0.05));
+  opacity: 0;
+  pointer-events: none;
+}
+#status {
+  max-width: 14rem;
+}
