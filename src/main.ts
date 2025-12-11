@@ -150,6 +150,8 @@ const MAX_HEALTH = 100;
 let health = MAX_HEALTH;
 let alive = true;
 let needsRespawn = false;
+const REGEN_RATE = 5;
+const REGEN_DELAY_MS = 2500;
 const MAX_AMMO = 30;
 const PICKUP_AMMO = 8;
 let ammo = Math.floor(MAX_AMMO * 0.6);
@@ -200,6 +202,7 @@ const clouds: THREE.Mesh[] = [];
 const shotVfx: ShotTracer[] = [];
 const houses: THREE.Group[] = [];
 const muzzleWorld = new THREE.Vector3();
+let lastDamageAt = performance.now();
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0a1935);
@@ -312,6 +315,7 @@ const damagePlayer = (amount: number) => {
   health = Math.max(0, health - amount);
   flashDamage();
   updateHealthUI();
+  lastDamageAt = performance.now();
   if (health <= 0) {
     handlePlayerDeath();
   } else {
@@ -342,6 +346,7 @@ const respawnPlayer = () => {
   clearProjectiles();
   setStatus("Systems restored. Track the creatures.");
   startButton.textContent = "Enter The Vibe";
+  lastDamageAt = performance.now();
 };
 
 updateHealthUI();
@@ -389,18 +394,6 @@ function applyTerrainHeight(geometry: THREE.PlaneGeometry) {
 spawnGroundHeight = getTerrainHeight(0, 0);
 camera.position.y = PLAYER_HEIGHT + spawnGroundHeight;
 player.position.set(0, PLAYER_HEIGHT + spawnGroundHeight, 0);
-
-function getSupportHeight(position: THREE.Vector3) {
-  let support = getTerrainHeight(position.x, position.z) + PLAYER_HEIGHT;
-  raycaster.set(position, new THREE.Vector3(0, -1, 0));
-  raycaster.near = 0;
-  raycaster.far = PLAYER_HEIGHT + 2.5;
-  const intersections = raycaster.intersectObjects(solidBlocks, true);
-  if (intersections.length > 0) {
-    support = Math.max(support, intersections[0].point.y + PLAYER_HEIGHT);
-  }
-  return support;
-}
 
 const floorMaterial = new THREE.MeshStandardMaterial({
   color: 0x0b1123,
@@ -522,6 +515,18 @@ const enemyHitParts: THREE.Mesh[] = [];
 const enemyProjectiles: Projectile[] = [];
 const MAX_ENEMIES = 6;
 const enemySeek = new THREE.Vector3();
+
+function getSupportHeight(position: THREE.Vector3) {
+  let support = getTerrainHeight(position.x, position.z) + PLAYER_HEIGHT;
+  raycaster.set(position, new THREE.Vector3(0, -1, 0));
+  raycaster.near = 0;
+  raycaster.far = PLAYER_HEIGHT + 2.5;
+  const intersections = raycaster.intersectObjects(solidBlocks, true);
+  if (intersections.length > 0) {
+    support = Math.max(support, intersections[0].point.y + PLAYER_HEIGHT);
+  }
+  return support;
+}
 
 function createBaseWorld() {}
 
@@ -672,24 +677,57 @@ function spawnHouses(count = 3) {
     const width = 10 + Math.random() * 4;
     const depth = 8 + Math.random() * 3;
     const wallHeight = 4 + Math.random() * 0.7;
-    const x = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
-    const z = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
-    const ground = getTerrainHeight(x, z);
+    const offsets = [
+      { dx: -width / 2, dz: -depth / 2 },
+      { dx: width / 2, dz: -depth / 2 },
+      { dx: -width / 2, dz: depth / 2 },
+      { dx: width / 2, dz: depth / 2 },
+    ];
+    let x = 0;
+    let z = 0;
+    let cornerHeights: number[] = [];
+    let baseHeight = 0;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      x = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
+      z = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
+      cornerHeights = offsets.map((off) =>
+        getTerrainHeight(x + off.dx, z + off.dz),
+      );
+      const minH = Math.min(...cornerHeights);
+      const maxH = Math.max(...cornerHeights);
+      if (maxH - minH <= 0.6 || attempt === 14) {
+        baseHeight = minH;
+        break;
+      }
+    }
+    const maxCorner = Math.max(...cornerHeights);
+    const foundationHeight = Math.max(0.5, maxCorner - baseHeight + 0.25);
 
     const group = new THREE.Group();
-    group.position.set(x, ground, z);
+    group.position.set(x, baseHeight, z);
+
+    const foundation = new THREE.Mesh(
+      new THREE.BoxGeometry(width + 0.8, foundationHeight, depth + 0.8),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2f22,
+        roughness: 0.9,
+      }),
+    );
+    foundation.position.y = foundationHeight / 2;
+    foundation.receiveShadow = true;
+    group.add(foundation);
 
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(width, 0.2, depth),
       floorMaterial.clone(),
     );
-    floor.position.y = 0.1;
+    floor.position.y = foundationHeight + 0.05;
     floor.receiveShadow = true;
     group.add(floor);
 
     const wallThickness = 0.35;
     const doorWidth = 2.2;
-    const wallY = wallHeight / 2;
+    const wallY = foundationHeight + wallHeight / 2;
 
     const walls: THREE.Mesh[] = [];
 
@@ -737,14 +775,16 @@ function spawnHouses(count = 3) {
       new THREE.ConeGeometry(Math.max(width, depth) * 0.8, 3, 4, 1),
       roofMaterial.clone(),
     );
-    roof.position.y = wallHeight + 1.5;
+    roof.position.y = foundationHeight + wallHeight + 1.5;
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = true;
     group.add(roof);
 
     houses.push(group);
     scene.add(group);
-    group.updateMatrixWorld(true);
+    foundation.updateMatrixWorld(true);
+    foundation.userData.bounds = new THREE.Box3().setFromObject(foundation);
+    solidBlocks.push(foundation);
     walls.forEach((wall) => {
       wall.updateMatrixWorld(true);
       wall.userData.bounds = new THREE.Box3().setFromObject(wall);
@@ -1098,6 +1138,11 @@ const handleShot = () => {
   const wallIntersects = shootRay.intersectObjects(solidBlocks, false);
   weaponBarrel.getWorldPosition(muzzleWorld);
   const tracer = spawnShotTracer(muzzleWorld, shootRay.ray.direction);
+  tracer.onHit = () => {
+    scene.remove(tracer.mesh);
+    const index = shotVfx.indexOf(tracer);
+    if (index >= 0) shotVfx.splice(index, 1);
+  };
 
   shotIndicator.visible = true;
   shotIndicator.position.copy(camera.position);
@@ -1314,6 +1359,17 @@ const updateShotVfx = (delta: number) => {
       scene.remove(vfx.mesh);
       shotVfx.splice(i, 1);
     }
+  }
+};
+
+const regenerateHealth = (delta: number) => {
+  if (!alive || needsRespawn) return;
+  if (health >= MAX_HEALTH) return;
+  if (performance.now() - lastDamageAt < REGEN_DELAY_MS) return;
+  const prev = health;
+  health = Math.min(MAX_HEALTH, health + REGEN_RATE * delta);
+  if (health !== prev) {
+    updateHealthUI();
   }
 };
 
@@ -1576,6 +1632,7 @@ const animate = () => {
   updateEnemyProjectiles(delta);
   updateClouds(delta);
   updateShotVfx(delta);
+  regenerateHealth(delta);
   renderer.render(scene, camera);
 };
 
