@@ -2,6 +2,7 @@ import "./style.css";
 import * as THREE from "three";
 import { PointerLockControls } from "three/examples/jsm/controls/PointerLockControls.js";
 import gsap from "gsap";
+import grassTextureUrl from "../assets/grass-1.jpg";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) {
@@ -46,6 +47,26 @@ const ammoValueEl = document.querySelector<HTMLSpanElement>("#ammoValue")!;
 
 type SoundName = "shoot" | "empty" | "enemyShot" | "footstep";
 
+type EnemyKind = "melee" | "ranged";
+
+type Enemy = {
+  group: THREE.Group;
+  velocity: THREE.Vector3;
+  health: number;
+  parts: THREE.Mesh[];
+  attackCooldown: number;
+  lastAttack: number;
+  kind: EnemyKind;
+};
+
+type Projectile = {
+  mesh: THREE.Mesh;
+  velocity: THREE.Vector3;
+  damage: number;
+  born: number;
+  lifespan: number;
+};
+
 const audioSystem = {
   ctx: null as AudioContext | null,
   master: null as GainNode | null,
@@ -65,32 +86,29 @@ const audioSystem = {
   },
   startMusic() {
     if (!this.ctx || this.musicTimer) return;
-    const pattern = [
-      { base: 262, chord: [0, 7, 10], stab: [12] },
-      { base: 294, chord: [0, 5, 9], stab: [7] },
-      { base: 233, chord: [0, 7, 10], stab: [12] },
-      { base: 311, chord: [0, 4, 7], stab: [7] },
+    const riff = [
+      { note: 98, accent: true },
+      { note: 82, accent: false },
+      { note: 92, accent: true },
+      { note: 78, accent: false },
     ];
+    const chug = [0, 7, 10];
     let step = 0;
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx) return;
-      const slice = pattern[step % pattern.length];
-      slice.chord.forEach((offset, index) => {
-        playTone(
-          slice.base * 2 ** (offset / 12),
-          0.35 - index * 0.05,
-          "triangle",
-          0.1,
-        );
+      const slice = riff[step % riff.length];
+      const baseFreq = slice.note;
+      chug.forEach((offset, index) => {
+        const freq = baseFreq * 2 ** (offset / 12);
+        playTone(freq, 0.18, index === 0 ? "sawtooth" : "square", 0.2 - index * 0.05, 0.005, 0.12);
       });
-      slice.stab.forEach((offset) => {
-        playTone(slice.base * 2 ** (offset / 12), 0.12, "square", 0.12);
-      });
-      const bassFreq = slice.base * 0.5;
-      playTone(bassFreq, 0.25, "sawtooth", 0.08);
-      playTone(bassFreq * 2, 0.08, "triangle", 0.06);
+      playTone(baseFreq * 0.5, 0.2, "square", slice.accent ? 0.35 : 0.25, 0.01, 0.15);
+      if (step % 2 === 0) {
+        playTone(48, 0.08, "triangle", 0.18, 0.001, 0.05);
+        playTone(60, 0.05, "square", 0.12, 0.001, 0.04);
+      }
       step += 1;
-    }, 900);
+    }, 260);
   },
 };
 
@@ -181,6 +199,12 @@ const flashDamage = () => {
   );
 };
 
+const solidBlocks: THREE.Mesh[] = [];
+const walkableSurfaces: THREE.Object3D[] = [];
+const enemies: Enemy[] = [];
+const enemyHitParts: THREE.Mesh[] = [];
+const enemyProjectiles: Projectile[] = [];
+
 const updateStats = () => {
   statsEl.textContent = `Threats neutralized: ${defeated} | Enemies active: ${enemies.length}`;
 };
@@ -191,13 +215,13 @@ const ENEMY_HEIGHT = 3.2;
 const ENEMY_RADIUS = 0.7;
 const arenaSize = 220;
 const arenaHalf = arenaSize / 2;
+const SAFE_SPAWN_RADIUS = 16;
 const hillCenters = Array.from({ length: 8 }).map(() => ({
   x: (Math.random() - 0.5) * (arenaHalf - 30) * 2,
   z: (Math.random() - 0.5) * (arenaHalf - 30) * 2,
   radius: 18 + Math.random() * 12,
   height: 2.2 + Math.random() * 1.2,
 }));
-let spawnGroundHeight = 0;
 const clouds: THREE.Mesh[] = [];
 const shotVfx: ShotTracer[] = [];
 const houses: THREE.Group[] = [];
@@ -222,6 +246,12 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 app.prepend(renderer.domElement);
+
+const textureLoader = new THREE.TextureLoader();
+const grassTexture = textureLoader.load(grassTextureUrl);
+grassTexture.wrapS = grassTexture.wrapT = THREE.RepeatWrapping;
+grassTexture.repeat.set(45, 45);
+grassTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
 const controls = new PointerLockControls(camera, renderer.domElement);
 const player = controls.object;
@@ -337,8 +367,7 @@ const respawnPlayer = () => {
   ammo = Math.floor(MAX_AMMO * 0.6);
   updateAmmoUI();
   velocity.set(0, 0, 0);
-  const baseGround = getTerrainHeight(0, 0);
-  player.position.set(0, baseGround + PLAYER_HEIGHT, 0);
+  placePlayerAtSafeSpot();
   clearEnemies();
   ensureEnemies();
   clearAmmoPickups();
@@ -363,9 +392,8 @@ scene.add(sun);
 
 const floorGeometry = new THREE.PlaneGeometry(arenaSize, arenaSize, 140, 140);
 floorGeometry.rotateX(-Math.PI / 2);
-applyTerrainHeight(floorGeometry);
 
-function getTerrainHeight(x: number, z: number) {
+function baseTerrainHeight(x: number, z: number) {
   const ridge = Math.sin(x * 0.03) * 1.0 + Math.cos(z * 0.035) * 0.9;
   const ripple = Math.sin((x + z) * 0.06) * 0.6;
   const radial = Math.cos(Math.sqrt(x * x + z * z) * 0.02) * 0.4;
@@ -377,6 +405,10 @@ function getTerrainHeight(x: number, z: number) {
     hills += hill.height * Math.exp(-distSq / (2 * hill.radius * hill.radius));
   });
   return (ridge + ripple + radial) * 0.35 + hills;
+}
+
+function getTerrainHeight(x: number, z: number) {
+  return baseTerrainHeight(x, z);
 }
 
 function applyTerrainHeight(geometry: THREE.PlaneGeometry) {
@@ -391,19 +423,19 @@ function applyTerrainHeight(geometry: THREE.PlaneGeometry) {
   geometry.computeVertexNormals();
 }
 
-spawnGroundHeight = getTerrainHeight(0, 0);
-camera.position.y = PLAYER_HEIGHT + spawnGroundHeight;
-player.position.set(0, PLAYER_HEIGHT + spawnGroundHeight, 0);
+applyTerrainHeight(floorGeometry);
 
 const floorMaterial = new THREE.MeshStandardMaterial({
-  color: 0x0b1123,
-  roughness: 0.9,
-  metalness: 0.05,
+  map: grassTexture,
+  roughness: 0.85,
+  metalness: 0.04,
 });
 
 const floor = new THREE.Mesh(floorGeometry, floorMaterial);
 floor.receiveShadow = true;
 scene.add(floor);
+floor.userData.walkable = true;
+walkableSurfaces.push(floor);
 
 function createSkyTexture() {
   const size = 512;
@@ -489,43 +521,120 @@ function spawnClouds(count = 16) {
   }
 }
 
-type EnemyKind = "melee" | "ranged";
-
-type Enemy = {
-  group: THREE.Group;
-  velocity: THREE.Vector3;
-  health: number;
-  parts: THREE.Mesh[];
-  attackCooldown: number;
-  lastAttack: number;
-  kind: EnemyKind;
-};
-
-type Projectile = {
-  mesh: THREE.Mesh;
-  velocity: THREE.Vector3;
-  damage: number;
-  born: number;
-  lifespan: number;
-};
-
-const solidBlocks: THREE.Mesh[] = [];
-const enemies: Enemy[] = [];
-const enemyHitParts: THREE.Mesh[] = [];
-const enemyProjectiles: Projectile[] = [];
 const MAX_ENEMIES = 6;
 const enemySeek = new THREE.Vector3();
+const spawnPoint = new THREE.Vector3();
+
+function pointAwayFromCenter(minDistance: number, maxRadius: number) {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const x = (Math.random() - 0.5) * maxRadius * 2;
+    const z = (Math.random() - 0.5) * maxRadius * 2;
+    if (Math.hypot(x, z) >= minDistance) {
+      return { x, z };
+    }
+  }
+  const angle = Math.random() * Math.PI * 2;
+  return {
+    x: Math.cos(angle) * minDistance,
+    z: Math.sin(angle) * minDistance,
+  };
+}
+
+function collidesWithBlocks(
+  position: THREE.Vector3,
+  radius = PLAYER_RADIUS + 0.2,
+) {
+  const top = position.y;
+  const bottom = position.y - PLAYER_HEIGHT;
+  for (const block of solidBlocks) {
+    const bounds = block.userData.bounds as THREE.Box3 | undefined;
+    if (!bounds) continue;
+    if (top < bounds.min.y || bottom > bounds.max.y) continue;
+    if (
+      position.x + radius < bounds.min.x ||
+      position.x - radius > bounds.max.x ||
+      position.z + radius < bounds.min.z ||
+      position.z - radius > bounds.max.z
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function findSafeSpawn(target: THREE.Vector3) {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const radius = 6 + attempt * 2;
+    const angle = Math.random() * Math.PI * 2;
+    const x = THREE.MathUtils.clamp(
+      Math.cos(angle) * radius,
+      -arenaHalf + 8,
+      arenaHalf - 8,
+    );
+    const z = THREE.MathUtils.clamp(
+      Math.sin(angle) * radius,
+      -arenaHalf + 8,
+      arenaHalf - 8,
+    );
+    const y = getTerrainHeight(x, z) + PLAYER_HEIGHT;
+    target.set(x, y, z);
+    if (!collidesWithBlocks(target)) {
+      return target;
+    }
+  }
+  target.set(0, getTerrainHeight(0, 0) + PLAYER_HEIGHT, 0);
+  return target;
+}
+
+function placePlayerAtSafeSpot() {
+  const spawn = findSafeSpawn(spawnPoint);
+  player.position.copy(spawn);
+}
+
+function addStaticCollider(bounds: THREE.Box3, walkable = false) {
+  const collider = new THREE.Mesh();
+  collider.userData.bounds = bounds.clone();
+  collider.userData.walkable = walkable;
+  solidBlocks.push(collider);
+  if (walkable) {
+    walkableSurfaces.push(collider);
+  }
+}
+
+function registerCollider(mesh: THREE.Mesh, walkable = false) {
+  mesh.updateMatrixWorld(true);
+  mesh.userData.bounds = new THREE.Box3().setFromObject(mesh);
+  mesh.userData.walkable = walkable;
+  solidBlocks.push(mesh);
+  if (walkable) {
+    walkableSurfaces.push(mesh);
+  }
+}
+
+const downVector = new THREE.Vector3(0, -1, 0);
+const supportRaycaster = new THREE.Raycaster(
+  new THREE.Vector3(),
+  downVector,
+  0,
+  PLAYER_HEIGHT + 4,
+);
+const supportRayOrigin = new THREE.Vector3();
 
 function getSupportHeight(position: THREE.Vector3) {
-  let support = getTerrainHeight(position.x, position.z) + PLAYER_HEIGHT;
-  raycaster.set(position, new THREE.Vector3(0, -1, 0));
-  raycaster.near = 0;
-  raycaster.far = PLAYER_HEIGHT + 2.5;
-  const intersections = raycaster.intersectObjects(solidBlocks, true);
-  if (intersections.length > 0) {
-    support = Math.max(support, intersections[0].point.y + PLAYER_HEIGHT);
+  let support = getTerrainHeight(position.x, position.z);
+  supportRayOrigin.copy(position);
+  supportRayOrigin.y += PLAYER_HEIGHT * 0.5;
+  supportRaycaster.set(supportRayOrigin, downVector);
+  supportRaycaster.far = PLAYER_HEIGHT * 1.5 + 4;
+  const hits = supportRaycaster.intersectObjects(walkableSurfaces, true);
+  for (const hit of hits) {
+    if (hit.point.y <= position.y + 0.1) {
+      support = Math.max(support, hit.point.y);
+      break;
+    }
   }
-  return support;
+  return support + PLAYER_HEIGHT;
 }
 
 function createBaseWorld() {}
@@ -575,11 +684,8 @@ function createPerimeterHills() {
     wall.position.set(cfg.x, wallHeight / 2, cfg.z);
     wall.castShadow = true;
     wall.receiveShadow = true;
-    wall.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(wall);
-    wall.userData.bounds = bounds;
-    solidBlocks.push(wall);
     scene.add(wall);
+    registerCollider(wall);
   });
 }
 
@@ -598,12 +704,7 @@ function spawnTrees(count = 30) {
       trunkMaterial.clone(),
     );
     const maxRadius = arenaHalf - 12;
-    let x = 0;
-    let z = 0;
-    do {
-      x = (Math.random() - 0.5) * maxRadius * 2;
-      z = (Math.random() - 0.5) * maxRadius * 2;
-    } while (Math.hypot(x, z) < 12);
+    const { x, z } = pointAwayFromCenter(SAFE_SPAWN_RADIUS + 2, maxRadius);
     const ground = getTerrainHeight(x, z);
     trunk.position.set(x, ground + height / 2, z);
     trunk.castShadow = true;
@@ -624,9 +725,7 @@ function spawnTrees(count = 30) {
     canopy.castShadow = true;
     trunk.add(canopy);
 
-    trunk.updateMatrixWorld(true);
-    trunk.userData.bounds = new THREE.Box3().setFromObject(trunk);
-    solidBlocks.push(trunk);
+    registerCollider(trunk);
     scene.add(trunk);
   }
 }
@@ -643,16 +742,13 @@ function spawnRocks(count = 18) {
       }),
     );
     const maxRadius = arenaHalf - 10;
-    const x = (Math.random() - 0.5) * maxRadius * 2;
-    const z = (Math.random() - 0.5) * maxRadius * 2;
+    const { x, z } = pointAwayFromCenter(SAFE_SPAWN_RADIUS + 4, maxRadius);
     const ground = getTerrainHeight(x, z);
     rock.position.set(x, ground + size / 2, z);
     rock.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
     rock.castShadow = true;
     rock.receiveShadow = true;
-    rock.updateMatrixWorld(true);
-    rock.userData.bounds = new THREE.Box3().setFromObject(rock);
-    solidBlocks.push(rock);
+    registerCollider(rock, true);
     scene.add(rock);
   }
 }
@@ -687,9 +783,11 @@ function spawnHouses(count = 3) {
     let z = 0;
     let cornerHeights: number[] = [];
     let baseHeight = 0;
-    for (let attempt = 0; attempt < 15; attempt += 1) {
-      x = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
-      z = (Math.random() - 0.5) * (arenaHalf - 30) * 2;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      ({ x, z } = pointAwayFromCenter(
+        SAFE_SPAWN_RADIUS + 10,
+        arenaHalf - 30,
+      ));
       cornerHeights = offsets.map((off) =>
         getTerrainHeight(x + off.dx, z + off.dz),
       );
@@ -782,14 +880,25 @@ function spawnHouses(count = 3) {
 
     houses.push(group);
     scene.add(group);
-    foundation.updateMatrixWorld(true);
-    foundation.userData.bounds = new THREE.Box3().setFromObject(foundation);
-    solidBlocks.push(foundation);
-    walls.forEach((wall) => {
-      wall.updateMatrixWorld(true);
-      wall.userData.bounds = new THREE.Box3().setFromObject(wall);
-      solidBlocks.push(wall);
-    });
+    group.updateMatrixWorld(true);
+
+    const ceilingBounds = new THREE.Box3(
+      new THREE.Vector3(
+        group.position.x - width / 2 + 0.6,
+        group.position.y + foundationHeight + wallHeight - 0.3,
+        group.position.z - depth / 2 + 0.6,
+      ),
+      new THREE.Vector3(
+        group.position.x + width / 2 - 0.6,
+        group.position.y + foundationHeight + wallHeight + 0.4,
+        group.position.z + depth / 2 - 0.6,
+      ),
+    );
+    addStaticCollider(ceilingBounds);
+
+    registerCollider(foundation, true);
+    walls.forEach((wall) => registerCollider(wall, false));
+    registerCollider(roof, true);
   }
 }
 
@@ -890,9 +999,12 @@ function spawnEnemy() {
 
   group.add(body, head, leftArm, rightArm);
 
-  const randomPosition = () => (Math.random() - 0.5) * 120;
-  group.position.set(randomPosition(), 0, randomPosition());
-  group.position.y = getTerrainHeight(group.position.x, group.position.z);
+  const { x: spawnX, z: spawnZ } = pointAwayFromCenter(
+    SAFE_SPAWN_RADIUS + 8,
+    120,
+  );
+  group.position.set(spawnX, 0, spawnZ);
+  group.position.y = getTerrainHeight(spawnX, spawnZ);
 
   const velocity = new THREE.Vector3();
   const enemy: Enemy = {
@@ -931,6 +1043,7 @@ createPerimeterHills();
 spawnTrees();
 spawnRocks();
 spawnHouses();
+placePlayerAtSafeSpot();
 ensureEnemies();
 
 const ammoPickupMaterial = new THREE.MeshStandardMaterial({
@@ -946,8 +1059,7 @@ const MAX_AMMO_PICKUPS = 6;
 
 function spawnAmmoPickup() {
   const mesh = new THREE.Mesh(ammoPickupGeometry, ammoPickupMaterial.clone());
-  const x = (Math.random() - 0.5) * 110;
-  const z = (Math.random() - 0.5) * 110;
+  const { x, z } = pointAwayFromCenter(SAFE_SPAWN_RADIUS + 5, 110);
   const ground = getTerrainHeight(x, z);
   mesh.position.set(x, ground + 0.6, z);
   mesh.castShadow = true;
@@ -985,12 +1097,6 @@ function clearProjectiles() {
 
 const velocity = new THREE.Vector3();
 const direction = new THREE.Vector3();
-const raycaster = new THREE.Raycaster(
-  new THREE.Vector3(),
-  new THREE.Vector3(0, -1, 0),
-  0,
-  PLAYER_HEIGHT + 0.4,
-);
 
 const keys = {
   forward: false,
@@ -1058,6 +1164,7 @@ let canJump = false;
 const clock = new THREE.Clock();
 let grounded = false;
 let lastFootstepTime = 0;
+const previousPlayerPosition = new THREE.Vector3();
 
 
 const shootRay = new THREE.Raycaster();
@@ -1200,56 +1307,6 @@ const handleShot = () => {
 };
 
 document.addEventListener("mousedown", handleShot);
-
-function createFloorTexture() {
-  const size = 512;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  ctx.fillStyle = "#05142d";
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.strokeStyle = "rgba(59,130,246,0.18)";
-  ctx.lineWidth = 1.5;
-  const step = size / 14;
-  for (let i = 0; i <= size; i += step) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, size);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(size, i);
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = "rgba(255,255,255,0.05)";
-  for (let i = 0; i < 60; i += 1) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    ctx.beginPath();
-    ctx.arc(x, y, 1.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(60, 60);
-  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  return texture;
-}
-
-const floorTexture = createFloorTexture();
-if (floorTexture) {
-  floor.material = new THREE.MeshStandardMaterial({
-    map: floorTexture,
-    roughness: 0.9,
-    metalness: 0.05,
-  });
-}
 
 const arenaLimit = arenaHalf - 2;
 
@@ -1464,15 +1521,15 @@ const updateAmmoPickups = (delta: number) => {
   });
 };
 
-const resolvePlayerCollisions = () => {
+const resolvePlayerCollisions = (prevPos: THREE.Vector3) => {
   const pos = player.position;
-  const playerTop = pos.y + PLAYER_HEIGHT * 0.5;
-  const playerBottom = pos.y - PLAYER_HEIGHT * 0.2;
 
   for (const block of solidBlocks) {
     const bounds = block.userData.bounds as THREE.Box3 | undefined;
     if (!bounds) continue;
 
+    const playerTop = pos.y + PLAYER_HEIGHT * 0.5;
+    const playerBottom = pos.y - PLAYER_HEIGHT * 0.2;
     if (playerTop < bounds.min.y || playerBottom > bounds.max.y) continue;
 
     const minX = bounds.min.x - PLAYER_RADIUS;
@@ -1480,34 +1537,26 @@ const resolvePlayerCollisions = () => {
     const minZ = bounds.min.z - PLAYER_RADIUS;
     const maxZ = bounds.max.z + PLAYER_RADIUS;
 
-    if (
-      pos.x < minX ||
-      pos.x > maxX ||
-      pos.z < minZ ||
-      pos.z > maxZ
-    ) {
-      continue;
-    }
+    const insideNow =
+      pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ;
+    if (!insideNow) continue;
 
-    const penLeft = pos.x - minX;
-    const penRight = maxX - pos.x;
-    const penFront = maxZ - pos.z;
-    const penBack = pos.z - minZ;
+    const prevTop = prevPos.y + PLAYER_HEIGHT * 0.5;
+    const prevBottom = prevPos.y - PLAYER_HEIGHT * 0.2;
+    const insideBefore =
+      prevTop >= bounds.min.y &&
+      prevBottom <= bounds.max.y &&
+      prevPos.x >= minX &&
+      prevPos.x <= maxX &&
+      prevPos.z >= minZ &&
+      prevPos.z <= maxZ;
 
-    const smallest = Math.min(penLeft, penRight, penFront, penBack);
-
-    if (smallest === penLeft) {
-      pos.x = minX;
-      velocity.x = Math.min(0, velocity.x);
-    } else if (smallest === penRight) {
-      pos.x = maxX;
-      velocity.x = Math.max(0, velocity.x);
-    } else if (smallest === penBack) {
-      pos.z = minZ;
-      velocity.z = Math.min(0, velocity.z);
-    } else {
-      pos.z = maxZ;
-      velocity.z = Math.max(0, velocity.z);
+    if (!insideBefore) {
+      pos.copy(prevPos);
+      velocity.x = 0;
+      velocity.z = 0;
+      velocity.y = Math.min(0, velocity.y);
+      break;
     }
   }
 };
@@ -1560,6 +1609,7 @@ const animate = () => {
 
   const delta = Math.min(0.05, clock.getDelta());
   let onGround = false;
+  previousPlayerPosition.copy(player.position);
 
   if (controls.isLocked) {
 
@@ -1599,7 +1649,7 @@ const animate = () => {
       onGround = true;
     }
 
-    resolvePlayerCollisions();
+    resolvePlayerCollisions(previousPlayerPosition);
 
     const pos = player.position;
     pos.x = THREE.MathUtils.clamp(pos.x, -arenaLimit, arenaLimit);
